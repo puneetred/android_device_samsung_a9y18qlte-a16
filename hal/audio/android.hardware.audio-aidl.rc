@@ -1,0 +1,4 @@
+service vendor.audio-hal-aidl /vendor/bin/hw/android.hardware.audio-aidl-service
+    class hal
+    user audioserver
+    group audio

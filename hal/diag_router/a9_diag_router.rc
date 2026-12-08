@@ -1,0 +1,4 @@
+service vendor.a9_diag_router /vendor/bin/a9_diag_router
+    class core
+    user vendor_rfs
+    group vendor_rfs

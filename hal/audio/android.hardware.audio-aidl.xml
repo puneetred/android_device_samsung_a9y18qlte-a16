@@ -1,0 +1,18 @@
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.audio.core</name>
+        <fqname>IConfig/default</fqname>
+        <fqname>IModule/default</fqname>
+        <fqname>IModule/a2dp</fqname>
+        <fqname>IModule/bluetooth</fqname>
+        <fqname>IModule/hearing_aid</fqname>
+        <fqname>IModule/msd</fqname>
+        <fqname>IModule/r_submix</fqname>
+        <fqname>IModule/stub</fqname>
+        <fqname>IModule/usb</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.audio.effect</name>
+        <fqname>IFactory/default</fqname>
+    </hal>
+</manifest>
