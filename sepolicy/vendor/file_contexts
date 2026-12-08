@@ -1,0 +1,20 @@
+#
+# Samsung A9 (2018) File Contexts
+#
+
+# Sysfs paths for touch and display
+/sys/class/sec/tsp(/.*)?             u:object_r:sysfs_touchscreen:s0
+/sys/class/sec/tsp/cmd               u:object_r:sysfs_touchscreen:s0
+/sys/class/backlight/panel0-backlight(/.*)? u:object_r:sysfs_graphics:s0
+
+# Battery & Charging (Silicon Mitus SM5705)
+/sys/class/power_supply/battery(/.*)? u:object_r:sysfs_batteryinfo:s0
+/sys/class/power_supply/otg(/.*)?     u:object_r:sysfs_batteryinfo:s0
+
+# Audio & Hexagon DSP
+/dev/msm_audio_(.*)                  u:object_r:audio_device:s0
+/dev/msm_rtb(/.*)?                   u:object_r:rtb_device:s0
+
+# Biometrics / Fingerprint
+/dev/esfp0                           u:object_r:fingerprint_device:s0
+/dev/goodix_fp                       u:object_r:fingerprint_device:s0

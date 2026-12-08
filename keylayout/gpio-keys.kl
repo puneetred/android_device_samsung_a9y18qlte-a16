@@ -1,0 +1,8 @@
+#
+# Samsung Galaxy A9 (2018) SM-A920F Keylayout
+#
+key 114   VOLUME_DOWN
+key 115   VOLUME_UP
+key 116   POWER
+# Physical Bixby button (WINK) mapped to customizable ASSIST
+key 703   ASSIST

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Copyright (C) 2026 The LineageOS Project
+    SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- Flag indicating whether the device has a notch/cutout -->
+    <bool name="config_hasCutout">false</bool>
+
+    <!-- Boolean indicating whether the display is AMOLED -->
+    <bool name="config_supportsInCallMusic">false</bool>
+
+    <!-- Display dimensions (AMS628RF01 1080x2220) -->
+    <integer name="config_screen_width">1080</integer>
+    <integer name="config_screen_height">2220</integer>
+
+    <!-- Indicate whether the device has physical keys -->
+    <bool name="qemu.hw.mainkeys">false</bool>
+
+    <!-- Minimum screen brightness setting allowed by the power manager. -->
+    <integer name="config_screenBrightnessSettingMinimum">1</integer>
+
+    <!-- Maximum screen brightness setting allowed by the power manager. -->
+    <integer name="config_screenBrightnessSettingMaximum">255</integer>
+
+    <!-- Default screen brightness setting. -->
+    <integer name="config_screenBrightnessSettingDefault">102</integer>
+
+    <!-- Array of light sensor LUX values to define our levels for auto-brightness. -->
+    <integer-array name="config_autoBrightnessLevels">
+        <item>1</item>
+        <item>2</item>
+        <item>5</item>
+        <item>10</item>
+        <item>29</item>
+        <item>50</item>
+        <item>90</item>
+        <item>100</item>
+        <item>150</item>
+        <item>200</item>
+        <item>300</item>
+        <item>400</item>
+        <item>500</item>
+        <item>800</item>
+        <item>1000</item>
+        <item>2000</item>
+        <item>3000</item>
+    </integer-array>
+
+    <!-- Array of output screen brightness levels for auto-brightness. -->
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>8</item>
+        <item>16</item>
+        <item>30</item>
+        <item>45</item>
+        <item>60</item>
+        <item>75</item>
+        <item>85</item>
+        <item>95</item>
+        <item>105</item>
+        <item>120</item>
+        <item>140</item>
+        <item>160</item>
+        <item>180</item>
+        <item>200</item>
+        <item>220</item>
+        <item>240</item>
+        <item>255</item>
+    </integer-array>
+
+    <!-- Does the battery support fast charging -->
+    <bool name="config_fastChargingSupported">true</bool>
+
+    <!-- Boolean indicating whether the device supports ambient display -->
+    <bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>
+
+    <!-- Wi-Fi 5GHz band support -->
+    <bool name="config_wifi_dual_band_support">true</bool>
+
+    <!-- Wi-Fi P2P support -->
+    <bool name="config_wifi_p2p_support">true</bool>
+
+    <!-- MMS user agent -->
+    <string name="config_mms_user_agent" translatable="false">SamsungSM-A920F</string>
+</resources>

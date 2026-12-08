@@ -1,0 +1,6 @@
+#
+# Device Types
+#
+type sysfs_touchscreen, sysfs_type, fs_type;
+type fingerprint_device, dev_type;
+type rtb_device, dev_type;

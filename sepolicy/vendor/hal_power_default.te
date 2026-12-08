@@ -1,0 +1,3 @@
+# Allow Power HAL to access touchscreen tap-to-wake node
+allow hal_power_default sysfs_touchscreen:dir search;
+allow hal_power_default sysfs_touchscreen:file rw_file_perms;

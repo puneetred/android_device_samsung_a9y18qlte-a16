@@ -1,0 +1,5 @@
+#
+# Samsung Touchscreen Keylayout
+#
+key 330   TOUCH
+key 455   GESTURE
