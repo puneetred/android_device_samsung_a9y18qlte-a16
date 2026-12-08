@@ -1,0 +1,48 @@
+# Mainline Linux 6.12 Clean ConfigFS Bringup with ADB
+on early-init
+    setprop sys.usb.controller a800000.usb
+    setprop sys.usb.configfs 1
+
+on init
+    mount configfs none /config
+    mkdir /config/usb_gadget/g1 0770 shell shell
+    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
+    write /config/usb_gadget/g1/idVendor 0x04e8
+    write /config/usb_gadget/g1/idProduct 0x6860
+    write /config/usb_gadget/g1/bcdDevice 0x0440
+    write /config/usb_gadget/g1/bcdUSB 0x0200
+    write /config/usb_gadget/g1/strings/0x409/serialnumber 2accc8a8870d7ece
+    write /config/usb_gadget/g1/strings/0x409/manufacturer Samsung
+    write /config/usb_gadget/g1/strings/0x409/product "SAMSUNG_Android"
+    mkdir /config/usb_gadget/g1/functions/ffs.adb
+    mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+    mkdir /dev/usb-ffs 0775 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb rmode=0770,fmode=0660,uid=2000,gid=2000
+    setprop sys.usb.controller a800000.usb
+    setprop sys.usb.configfs 1
+
+on post-fs
+    setprop sys.usb.controller a800000.usb
+
+on property:apexd.status=ready
+    setprop sys.usb.controller a800000.usb
+    setprop sys.usb.config adb
+    start adbd
+
+on post-fs-data
+    setprop sys.usb.controller a800000.usb
+    setprop sys.usb.config adb
+    start adbd
+
+on boot
+    setprop sys.usb.controller a800000.usb
+    setprop sys.usb.config adb
+    start adbd
+
+on property:sys.usb.ffs.ready=1
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC "a800000.usb"
+    setprop sys.usb.state adb

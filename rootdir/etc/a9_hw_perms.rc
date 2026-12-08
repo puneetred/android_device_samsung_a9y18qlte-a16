@@ -1,0 +1,60 @@
+on init
+    write /sys/block/zram0/comp_algorithm lzo-rle
+
+on post-fs-data
+    chown system system /sys/class/leds/vibrator/activate
+    chown system system /sys/class/leds/vibrator/duration
+    chown system system /sys/class/leds/vibrator/brightness
+    chown system system /sys/class/leds/vibrator/state
+    chmod 0664 /sys/class/leds/vibrator/activate
+    chmod 0664 /sys/class/leds/vibrator/duration
+    chmod 0664 /sys/class/leds/vibrator/brightness
+    chmod 0664 /sys/class/leds/vibrator/state
+    chown system system /sys/class/backlight/panel0-backlight/brightness
+    chown system system /sys/class/backlight/panel0-backlight/max_brightness
+    chown system system /sys/class/backlight/panel0-backlight/bl_power
+    chmod 0664 /sys/class/backlight/panel0-backlight/brightness
+
+on early-boot
+    chmod 0666 /dev/dma_heap/system
+    chown system graphics /dev/dma_heap/system
+    chown system system /sys/class/backlight/panel0-backlight/brightness
+    chown system system /sys/class/backlight/panel0-backlight/max_brightness
+    chown system system /sys/class/backlight/panel0-backlight/bl_power
+    chmod 0664 /sys/class/backlight/panel0-backlight/brightness
+
+on boot
+    chmod 0666 /dev/dma_heap/system
+    chown system graphics /dev/dma_heap/system
+    chown system system /sys/class/leds/vibrator/activate
+    chown system system /sys/class/leds/vibrator/duration
+    chown system system /sys/class/leds/vibrator/brightness
+    chown system system /sys/class/leds/vibrator/state
+    chmod 0664 /sys/class/leds/vibrator/activate
+    chmod 0664 /sys/class/leds/vibrator/duration
+    chmod 0664 /sys/class/leds/vibrator/brightness
+    chmod 0664 /sys/class/leds/vibrator/state
+    chown system system /sys/class/backlight/panel0-backlight/brightness
+    chown system system /sys/class/backlight/panel0-backlight/max_brightness
+    chmod 0664 /sys/class/backlight/panel0-backlight/brightness
+    chown bluetooth bluetooth /sys/class/rfkill/rfkill0/state
+    chmod 0660 /sys/class/rfkill/rfkill0/state
+    insmod /vendor/lib/modules/venus-core.ko
+    insmod /vendor/lib/modules/venus-dec.ko
+    insmod /vendor/lib/modules/venus-enc.ko
+    start vendor.a9_post_fs_init
+
+on property:sys.boot_completed=1
+    write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/top-app/cpu.uclamp.min 60
+    write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/foreground/cpu.uclamp.min 15
+    write /dev/cpuctl/rt/cpu.uclamp.latency_sensitive 1
+    write /dev/cpuctl/rt/cpu.uclamp.min 25
+
+service vendor.a9_post_fs_init /vendor/bin/a9_post_fs_init.sh
+    class main
+    user root
+    group root
+    disabled
+    oneshot

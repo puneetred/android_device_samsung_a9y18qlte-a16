@@ -1,0 +1,28 @@
+# Copyright (C) 2012 The Android Open Source Project
+#
+# IMPORTANT: Do not create world writable files or directories.
+# This is a common source of Android security bugs.
+#
+
+# Disabled on mainline (no modem QMI/RIL binary dependencies on Android 16 GSI)
+# service ril-daemon /vendor/bin/hw/rild -l ${vendor.sec.rild.libpath}
+# service ril-daemon1 /vendor/bin/hw/rild -c 2 -l ${vendor.sec.rild.libpath2}
+# service qmuxd /vendor/bin/qmuxd
+
+service irsc_util_oem /vendor/bin/irsc_util "/vendor/etc/sec_config_oem"
+    class core
+    user root
+    oneshot
+
+# Avoid running ril-daemon2/3 service on qualcomm model
+on property:init.svc.vendor.ril-daemon=running
+    stop vendor.ril-daemon
+
+on property:init.svc.vendor.ril-daemon2=running
+    stop vendor.ril-daemon2
+
+on property:init.svc.vendor.ril-daemon3=running
+    stop vendor.ril-daemon3
+
+on property:init.svc.vendor.netmgrd=running && property:ro.vendor.use_data_netmgrd=false
+    stop vendor.netmgrd

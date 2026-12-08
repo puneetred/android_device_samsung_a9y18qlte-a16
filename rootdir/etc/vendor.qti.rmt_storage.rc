@@ -1,0 +1,12 @@
+#
+# Copyright (c) 2019 Qualcomm Technologies, Inc.
+# All Rights Reserved.
+# Confidential and Proprietary - Qualcomm Technologies, Inc.
+#
+
+service vendor.rmt_storage /vendor/bin/rmt_storage
+    class core
+    user root
+    setenv LD_PRELOAD /vendor/lib64/librmt_uio_shim.so
+    shutdown critical
+    ioprio rt 0

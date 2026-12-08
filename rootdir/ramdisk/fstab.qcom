@@ -1,0 +1,6 @@
+/dev/block/platform/soc/1da4000.ufshc/by-name/system /system ext4 ro,barrier=1 wait,logical,first_stage_mount
+/dev/block/platform/soc/1da4000.ufshc/by-name/system / ext4 ro,barrier=1 wait,logical,first_stage_mount
+/dev/block/platform/soc/1da4000.ufshc/by-name/vendor /vendor ext4 ro,barrier=1 wait,logical,first_stage_mount
+/dev/block/bootdevice/by-name/system /system ext4 ro,barrier=1 wait,logical,first_stage_mount
+/dev/block/bootdevice/by-name/system / ext4 ro,barrier=1 wait,logical,first_stage_mount
+/dev/block/bootdevice/by-name/vendor /vendor ext4 ro,barrier=1 wait,logical,first_stage_mount
