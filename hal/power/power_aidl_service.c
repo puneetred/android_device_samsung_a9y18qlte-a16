@@ -1,9 +1,12 @@
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -28,8 +31,32 @@ static const char* kInterfaceHashV1 = "d5bbe80a8c4df49931e8453f3138820e82dc525c"
 static const int32_t kInterfaceVersionV1 = 1;
 
 static const char* kLittleMinPath = "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq";
+static const char* kLittleMaxPath = "/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq";
 static const char* kBigMinPath = "/sys/devices/system/cpu/cpufreq/policy1/scaling_min_freq";
-static const char* kGpuMinPath = "/sys/class/devfreq/5000000.gpu/min_freq";
+static const char* kBigMaxPath = "/sys/devices/system/cpu/cpufreq/policy1/scaling_max_freq";
+static const char* kUfsMinPath = "/sys/class/devfreq/1da4000.ufshc/min_freq";
+static const char* kUfsAvailPath = "/sys/class/devfreq/1da4000.ufshc/available_frequencies";
+
+static char g_gpu_min_path[128] = "/sys/class/devfreq/5000000.gpu/min_freq";
+static bool g_gpu_path_ready = false;
+
+static uint32_t g_little_idle = 300000;
+static uint32_t g_little_interactive = 633600;
+static uint32_t g_little_sustained = 1113600;
+static uint32_t g_little_interact = 1536000;
+static uint32_t g_little_max = 1843200;
+
+static uint32_t g_big_idle = 300000;
+static uint32_t g_big_sustained = 1747200;
+static uint32_t g_big_max = 2208000;
+
+static uint32_t g_gpu_idle = 266000000;
+static uint32_t g_gpu_interactive = 266000000;
+static uint32_t g_gpu_sustained = 370000000;
+static uint32_t g_gpu_max = 588000000;
+
+static uint32_t g_ufs_idle = 50000000;
+static uint32_t g_ufs_max = 200000000;
 
 enum {
     TX_SET_MODE = FIRST_CALL_TRANSACTION + 0,
@@ -69,6 +96,7 @@ static pthread_cond_t g_cond;
 static bool g_interactive = true;
 static bool g_display_inactive = false;
 static bool g_low_power = false;
+static bool g_sustained_perf = false;
 static bool g_fixed_perf = false;
 static bool g_expensive_rendering = false;
 static int64_t g_interact_until_ns = 0;
@@ -77,11 +105,110 @@ static int64_t g_launch_until_ns = 0;
 static uint32_t g_cur_little = 0;
 static uint32_t g_cur_big = 0;
 static uint32_t g_cur_gpu = 0;
+static uint32_t g_cur_ufs = 0;
 
 static int64_t now_mono_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static bool read_sysfs_u32(const char* path, uint32_t* out) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[32];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = '\0';
+    unsigned long val = strtoul(buf, NULL, 10);
+    if (val == 0 || val > UINT32_MAX) return false;
+    *out = (uint32_t)val;
+    return true;
+}
+
+static bool parse_freq_bounds(const char* path, uint32_t floor_min, uint32_t* out_min,
+                              uint32_t* out_mid, uint32_t mid_target, uint32_t* out_max) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[512];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = '\0';
+
+    uint32_t lo = UINT32_MAX;
+    uint32_t hi = 0;
+    uint32_t mid = 0;
+    const char* p = buf;
+    while (*p) {
+        while (*p && !isdigit((unsigned char)*p)) p++;
+        if (!*p) break;
+        char* end = NULL;
+        unsigned long v = strtoul(p, &end, 10);
+        p = end;
+        if (v >= floor_min && v <= UINT32_MAX) {
+            uint32_t f = (uint32_t)v;
+            if (f < lo) lo = f;
+            if (f > hi) hi = f;
+            if (f >= mid_target && (mid == 0 || f < mid)) mid = f;
+        }
+    }
+    if (hi == 0) return false;
+    if (out_min && lo != UINT32_MAX) *out_min = lo;
+    if (out_mid) *out_mid = mid ? mid : hi;
+    if (out_max) *out_max = hi;
+    return true;
+}
+
+static void discover_caps_locked(void) {
+    uint32_t v = 0;
+    if (read_sysfs_u32(kLittleMaxPath, &v) && v >= 1536000) g_little_max = v;
+    if (read_sysfs_u32(kBigMaxPath, &v) && v >= 1747200) g_big_max = v;
+    parse_freq_bounds(kUfsAvailPath, 10000000, &g_ufs_idle, NULL, g_ufs_max, &g_ufs_max);
+
+    static const char* const gpu_candidates[][2] = {
+        { "/sys/class/kgsl/kgsl-3d0/devfreq/min_freq", "/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies" },
+        { "/sys/class/devfreq/5000000.gpu/min_freq", "/sys/class/devfreq/5000000.gpu/available_frequencies" },
+        { "/sys/class/devfreq/5000000.qcom,kgsl-3d0/min_freq", "/sys/class/devfreq/5000000.qcom,kgsl-3d0/available_frequencies" },
+    };
+
+    for (size_t i = 0; i < sizeof(gpu_candidates) / sizeof(gpu_candidates[0]); i++) {
+        if (access(gpu_candidates[i][0], F_OK) == 0) {
+            snprintf(g_gpu_min_path, sizeof(g_gpu_min_path), "%s", gpu_candidates[i][0]);
+            uint32_t lo = g_gpu_idle, mid = g_gpu_sustained, hi = g_gpu_max;
+            if (parse_freq_bounds(gpu_candidates[i][1], 100000000U, &lo, &mid, 370000000U, &hi)) {
+                g_gpu_idle = lo;
+                g_gpu_interactive = (lo < 266000000U) ? 266000000U : lo;
+                g_gpu_sustained = mid;
+                g_gpu_max = hi;
+            }
+            g_gpu_path_ready = true;
+            __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                                "GPU devfreq=%s range=[%u..%u] little_max=%u big_max=%u",
+                                g_gpu_min_path, g_gpu_idle, g_gpu_max, g_little_max, g_big_max);
+            return;
+        }
+    }
+
+    DIR* d = opendir("/sys/class/devfreq");
+    if (d) {
+        struct dirent* ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (strstr(ent->d_name, "gpu") || strstr(ent->d_name, "kgsl")) {
+                char avail[128];
+                snprintf(g_gpu_min_path, sizeof(g_gpu_min_path), "/sys/class/devfreq/%s/min_freq", ent->d_name);
+                snprintf(avail, sizeof(avail), "/sys/class/devfreq/%s/available_frequencies", ent->d_name);
+                if (access(g_gpu_min_path, F_OK) == 0) {
+                    parse_freq_bounds(avail, 100000000U, &g_gpu_idle, &g_gpu_sustained, 370000000U, &g_gpu_max);
+                    g_gpu_interactive = (g_gpu_idle < 266000000U) ? 266000000U : g_gpu_idle;
+                    g_gpu_path_ready = true;
+                    break;
+                }
+            }
+        }
+        closedir(d);
+    }
 }
 
 static void write_sysfs_u32(const char* path, uint32_t val, uint32_t* cache) {
@@ -98,26 +225,38 @@ static void write_sysfs_u32(const char* path, uint32_t val, uint32_t* cache) {
 }
 
 static void apply_floors_locked(int64_t now_ns) {
-    uint32_t little = 300000;
-    uint32_t big = 300000;
-    uint32_t gpu = 160000000;
+    if (!g_gpu_path_ready) {
+        discover_caps_locked();
+    }
+
+    uint32_t little = g_little_idle;
+    uint32_t big = g_big_idle;
+    uint32_t gpu = g_gpu_idle;
+    uint32_t ufs = g_ufs_idle;
 
     if (g_interactive && !g_display_inactive) {
         if (!g_low_power) {
-            little = 633600;
-            gpu = 266000000;
+            little = g_little_interactive;
+            gpu = g_gpu_interactive;
+        }
+        if (g_sustained_perf) {
+            if (little < g_little_sustained) little = g_little_sustained;
+            if (big < g_big_sustained) big = g_big_sustained;
+            if (gpu < g_gpu_sustained) gpu = g_gpu_sustained;
         }
         if (now_ns < g_interact_until_ns) {
-            if (little < 1536000) little = 1536000;
-            if (big < 2208000) big = 2208000;
-            if (gpu < 588000000) gpu = 588000000;
+            if (little < g_little_interact) little = g_little_interact;
+            if (big < g_big_max) big = g_big_max;
+            if (gpu < g_gpu_max) gpu = g_gpu_max;
+            if (ufs < g_ufs_max) ufs = g_ufs_max;
         }
         if (now_ns < g_launch_until_ns || g_fixed_perf) {
-            if (little < 1747200) little = 1747200;
-            if (big < 2208000) big = 2208000;
-            if (gpu < 588000000) gpu = 588000000;
+            if (little < g_little_max) little = g_little_max;
+            if (big < g_big_max) big = g_big_max;
+            if (gpu < g_gpu_max) gpu = g_gpu_max;
+            if (ufs < g_ufs_max) ufs = g_ufs_max;
         } else if (g_expensive_rendering) {
-            if (gpu < 588000000) gpu = 588000000;
+            if (gpu < g_gpu_max) gpu = g_gpu_max;
         }
     } else {
         g_interact_until_ns = 0;
@@ -126,7 +265,8 @@ static void apply_floors_locked(int64_t now_ns) {
 
     write_sysfs_u32(kLittleMinPath, little, &g_cur_little);
     write_sysfs_u32(kBigMinPath, big, &g_cur_big);
-    write_sysfs_u32(kGpuMinPath, gpu, &g_cur_gpu);
+    write_sysfs_u32(g_gpu_min_path, gpu, &g_cur_gpu);
+    write_sysfs_u32(kUfsMinPath, ufs, &g_cur_ufs);
 }
 
 static void* timer_worker(void* arg) {
@@ -187,8 +327,10 @@ static bool is_boost_supported(int32_t boost) {
     switch (boost) {
         case BOOST_INTERACTION:
         case BOOST_DISPLAY_UPDATE_IMMINENT:
+        case BOOST_ML_ACC:
         case BOOST_AUDIO_LAUNCH:
         case BOOST_CAMERA_LAUNCH:
+        case BOOST_CAMERA_SHOT:
             return true;
         default:
             return false;
@@ -239,6 +381,9 @@ static binder_status_t onTransact(AIBinder* binder, transaction_code_t code,
                     break;
                 case MODE_LOW_POWER:
                     g_low_power = enabled;
+                    break;
+                case MODE_SUSTAINED_PERFORMANCE:
+                    g_sustained_perf = enabled;
                     break;
                 case MODE_FIXED_PERFORMANCE:
                     g_fixed_perf = enabled;
@@ -322,6 +467,7 @@ int main(void) {
     init_timer_worker();
 
     pthread_mutex_lock(&g_lock);
+    discover_caps_locked();
     apply_floors_locked(now_mono_ns());
     pthread_mutex_unlock(&g_lock);
 

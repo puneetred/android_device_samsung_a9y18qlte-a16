@@ -1,0 +1,494 @@
+diff --git a/src/android/mm/generic_camera_buffer.cpp b/src/android/mm/generic_camera_buffer.cpp
+index 4aeb254..1df7b6f 100644
+--- a/src/android/mm/generic_camera_buffer.cpp
++++ b/src/android/mm/generic_camera_buffer.cpp
+@@ -7,10 +7,17 @@
+ 
+ #include "../camera_buffer.h"
+ 
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <linux/dma-buf.h>
++#include <sys/ioctl.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #include <libcamera/base/log.h>
++#include <libcamera/formats.h>
+ 
+ #include "libcamera/internal/formats.h"
+ #include "libcamera/internal/mapped_framebuffer.h"
+@@ -19,6 +26,92 @@ using namespace libcamera;
+ 
+ LOG_DECLARE_CATEGORY(HAL)
+ 
++namespace {
++
++constexpr uint32_t kCrosGrallocMagic = 0xABCDDCBAU;
++
++struct CrosGrallocHandle : public native_handle_t {
++	int32_t fds[5];
++	uint32_t strides[4];
++	uint32_t offsets[4];
++	uint32_t sizes[4];
++	uint32_t id;
++	uint32_t width;
++	uint32_t height;
++	uint32_t format;
++	uint32_t tiling;
++	uint64_t format_modifier;
++	uint64_t use_flags;
++	uint32_t magic;
++	uint32_t pixel_stride;
++	int32_t droid_format;
++	int64_t usage;
++	uint32_t num_planes;
++	uint64_t reserved_region_size;
++	uint64_t total_size;
++} __attribute__((packed));
++
++static_assert(offsetof(CrosGrallocHandle, fds) == sizeof(native_handle_t));
++
++const CrosGrallocHandle *toCrosGrallocHandle(buffer_handle_t handle)
++{
++	if (!handle)
++		return nullptr;
++
++	if (sizeof(native_handle_t) +
++	    sizeof(int) * (handle->numFds + handle->numInts) !=
++	    sizeof(CrosGrallocHandle))
++		return nullptr;
++
++	const auto *hnd = reinterpret_cast<const CrosGrallocHandle *>(handle);
++	if (hnd->magic != kCrosGrallocMagic || hnd->num_planes == 0 ||
++	    hnd->num_planes > 4)
++		return nullptr;
++
++	if (static_cast<uint32_t>(handle->numFds) < hnd->num_planes)
++		return nullptr;
++
++	return hnd;
++}
++
++constexpr int32_t kQcomGrallocMagic = 0x676d736d; /* 'msmg' */
++constexpr int32_t kQcomPrivFlagUbwcAligned = 0x08000000;
++
++struct QcomHandleInfo {
++	int32_t flags;
++	int32_t aligned_w;
++	int32_t aligned_h;
++	int32_t unaligned_w;
++	int32_t unaligned_h;
++	int32_t format;
++};
++
++bool parseQcomGrallocHandle(buffer_handle_t handle, QcomHandleInfo *out)
++{
++	if (!handle || !out)
++		return false;
++
++	if (handle->version != static_cast<int>(sizeof(native_handle_t)) ||
++	    handle->numFds != 2 || handle->numInts < 22)
++		return false;
++
++	const auto *base = reinterpret_cast<const uint8_t *>(handle);
++	int32_t magic = 0;
++	std::memcpy(&magic, base + 0x14, sizeof(magic));
++	if (magic != kQcomGrallocMagic)
++		return false;
++
++	std::memcpy(&out->flags, base + 0x18, sizeof(out->flags));
++	std::memcpy(&out->aligned_w, base + 0x1c, sizeof(out->aligned_w));
++	std::memcpy(&out->aligned_h, base + 0x20, sizeof(out->aligned_h));
++	std::memcpy(&out->unaligned_w, base + 0x24, sizeof(out->unaligned_w));
++	std::memcpy(&out->unaligned_h, base + 0x28, sizeof(out->unaligned_h));
++	std::memcpy(&out->format, base + 0x2c, sizeof(out->format));
++	return true;
++}
++
++} /* namespace */
++
+ class CameraBuffer::Private : public Extensible::Private,
+ 			      public MappedBuffer
+ {
+@@ -70,22 +163,47 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 		return;
+ 	}
+ 
+-	/*
+-	 * As Android doesn't offer an API to query buffer layouts, assume for
+-	 * now that the buffer is backed by a single dmabuf, with planes being
+-	 * stored contiguously.
+-	 */
+-	for (int i = 0; i < camera3Buffer->numFds; i++) {
+-		if (camera3Buffer->data[i] == -1 || camera3Buffer->data[i] == fd_)
++	const CrosGrallocHandle *crosHnd = toCrosGrallocHandle(camera3Buffer);
++	QcomHandleInfo qcomHnd = {};
++	const bool isQcomHnd = !crosHnd &&
++			       parseQcomGrallocHandle(camera3Buffer, &qcomHnd);
++	if (isQcomHnd && (qcomHnd.flags & kQcomPrivFlagUbwcAligned)) {
++		error_ = -EINVAL;
++		LOG(HAL, Error) << "UBWC QTI buffer not supported:"
++				<< " format=0x" << std::hex << qcomHnd.format
++				<< " flags=0x" << qcomHnd.flags << std::dec
++				<< " aligned=" << qcomHnd.aligned_w << "x"
++				<< qcomHnd.aligned_h;
++		return;
++	}
++
++	const int maxFds = crosHnd ? static_cast<int>(crosHnd->num_planes)
++			   : isQcomHnd ? 1
++				       : camera3Buffer->numFds;
++
++	struct stat fdStat = {};
++	bool haveStat = false;
++	for (int i = 0; i < maxFds; i++) {
++		int curFd = camera3Buffer->data[i];
++		if (curFd == -1 || curFd == fd_)
+ 			continue;
+ 
+ 		if (fd_ != -1) {
++			struct stat curStat = {};
++			if (!haveStat) {
++				haveStat = (fstat(fd_, &fdStat) == 0);
++			}
++			if (haveStat && fstat(curFd, &curStat) == 0 &&
++			    fdStat.st_dev == curStat.st_dev &&
++			    fdStat.st_ino == curStat.st_ino)
++				continue;
++
+ 			error_ = -EINVAL;
+ 			LOG(HAL, Error) << "Discontiguous planes are not supported";
+ 			return;
+ 		}
+ 
+-		fd_ = camera3Buffer->data[i];
++		fd_ = curFd;
+ 	}
+ 
+ 	if (fd_ == -1) {
+@@ -104,6 +222,79 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 	const unsigned int numPlanes = info.numPlanes();
+ 	planeInfo_.resize(numPlanes);
+ 
++	if (crosHnd && crosHnd->num_planes == numPlanes) {
++		for (unsigned int i = 0; i < numPlanes; ++i) {
++			planeInfo_[i].stride = crosHnd->strides[i];
++			planeInfo_[i].offset = crosHnd->offsets[i];
++			planeInfo_[i].size = crosHnd->sizes[i];
++
++			if (bufferLength_ <
++			    static_cast<off_t>(crosHnd->offsets[i] + crosHnd->sizes[i])) {
++				error_ = -EINVAL;
++				LOG(HAL, Error) << "Plane " << i << " is out of buffer:"
++						<< " plane offset=" << crosHnd->offsets[i]
++						<< ", plane size=" << crosHnd->sizes[i]
++						<< ", buffer length=" << bufferLength_;
++				return;
++			}
++		}
++		return;
++	}
++
++	if (isQcomHnd) {
++		if (numPlanes == 2 && qcomHnd.aligned_w > 0 &&
++		    qcomHnd.aligned_h > 0) {
++			const unsigned int aw = static_cast<unsigned int>(qcomHnd.aligned_w);
++			const unsigned int ah = static_cast<unsigned int>(qcomHnd.aligned_h);
++			const unsigned int ySize = aw * ah;
++			const unsigned int uvSize = aw * ((ah + 1) / 2);
++
++			planeInfo_[0] = { aw, 0, ySize };
++			planeInfo_[1] = { aw, ySize, uvSize };
++
++			if (bufferLength_ < static_cast<off_t>(ySize + uvSize)) {
++				error_ = -EINVAL;
++				LOG(HAL, Error) << "QTI YUV planes out of buffer:"
++						<< " aligned=" << aw << "x" << ah
++						<< ", total=" << (ySize + uvSize)
++						<< ", buffer length=" << bufferLength_;
++				return;
++			}
++			return;
++		}
++
++		if (numPlanes == 1 && pixelFormat == formats::MJPEG) {
++			planeInfo_[0] = {
++				static_cast<unsigned int>(bufferLength_),
++				0,
++				static_cast<unsigned int>(bufferLength_)
++			};
++			return;
++		}
++
++		if (numPlanes == 1 && qcomHnd.aligned_w > 0 &&
++		    qcomHnd.aligned_h > 0) {
++			const unsigned int aw = static_cast<unsigned int>(qcomHnd.aligned_w);
++			const unsigned int ah = static_cast<unsigned int>(qcomHnd.aligned_h);
++			const unsigned int bpp = (info.bitsPerPixel + 7) / 8;
++			const unsigned int stride = aw * bpp;
++			const unsigned int planeSize = stride * ah;
++
++			if (bufferLength_ < static_cast<off_t>(planeSize)) {
++				error_ = -EINVAL;
++				LOG(HAL, Error) << "QTI RGB plane out of buffer:"
++						<< " aligned=" << aw << "x" << ah
++						<< ", bpp=" << bpp
++						<< ", size=" << planeSize
++						<< ", buffer length=" << bufferLength_;
++				return;
++			}
++
++			planeInfo_[0] = { stride, 0, planeSize };
++			return;
++		}
++	}
++
+ 	unsigned int offset = 0;
+ 	for (unsigned int i = 0; i < numPlanes; ++i) {
+ 		const unsigned int planeSize = info.planeSize(size, i);
+@@ -126,6 +317,13 @@ CameraBuffer::Private::Private([[maybe_unused]] CameraBuffer *cameraBuffer,
+ 
+ CameraBuffer::Private::~Private()
+ {
++	if (mapped_ && fd_ >= 0) {
++		struct dma_buf_sync sync = {};
++		sync.flags = DMA_BUF_SYNC_END |
++			     ((flags_ & PROT_WRITE) ? DMA_BUF_SYNC_RW
++						    : DMA_BUF_SYNC_READ);
++		ioctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
++	}
+ }
+ 
+ unsigned int CameraBuffer::Private::numPlanes() const
+@@ -187,6 +385,12 @@ void CameraBuffer::Private::map()
+ 	}
+ 	maps_.emplace_back(static_cast<uint8_t *>(address), bufferLength_);
+ 
++	struct dma_buf_sync sync = {};
++	sync.flags = DMA_BUF_SYNC_START |
++		     ((flags_ & PROT_WRITE) ? DMA_BUF_SYNC_RW
++					    : DMA_BUF_SYNC_READ);
++	ioctl(fd_, DMA_BUF_IOCTL_SYNC, &sync);
++
+ 	planes_.reserve(planeInfo_.size());
+ 	for (const auto &info : planeInfo_) {
+ 		planes_.emplace_back(
+diff --git a/src/android/yuv/post_processor_yuv.cpp b/src/android/yuv/post_processor_yuv.cpp
+index c998807..2c424b0 100644
+--- a/src/android/yuv/post_processor_yuv.cpp
++++ b/src/android/yuv/post_processor_yuv.cpp
+@@ -7,7 +7,12 @@
+ 
+ #include "post_processor_yuv.h"
+ 
++#include <cstdint>
++#include <cstring>
++
++#include <libyuv/convert_from_argb.h>
+ #include <libyuv/scale.h>
++#include <libyuv/scale_argb.h>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -22,26 +27,47 @@ using namespace libcamera;
+ 
+ LOG_DEFINE_CATEGORY(YUV)
+ 
++namespace {
++
++constexpr int32_t kQcomGrallocMagic = 0x676d736d; /* 'msmg' */
++constexpr int32_t kHalFmtYCrCb420Sp = 0x11;
++constexpr int32_t kHalFmtNv21Zsl = 0x113;
++
++bool isQcomNv21Buffer(buffer_handle_t handle)
++{
++	if (!handle)
++		return false;
++
++	if (handle->version != static_cast<int>(sizeof(native_handle_t)) ||
++	    handle->numFds != 2 || handle->numInts < 22)
++		return false;
++
++	const auto *base = reinterpret_cast<const uint8_t *>(handle);
++	int32_t magic = 0;
++	int32_t format = 0;
++	std::memcpy(&magic, base + 0x14, sizeof(magic));
++	if (magic != kQcomGrallocMagic)
++		return false;
++
++	std::memcpy(&format, base + 0x2c, sizeof(format));
++	return format == kHalFmtYCrCb420Sp || format == kHalFmtNv21Zsl;
++}
++
++} /* namespace */
++
+ int PostProcessorYuv::configure(const StreamConfiguration &inCfg,
+ 				const StreamConfiguration &outCfg)
+ {
+-	if (inCfg.pixelFormat != outCfg.pixelFormat) {
+-		LOG(YUV, Error) << "Pixel format conversion is not supported"
+-				<< " (from " << inCfg.pixelFormat
+-				<< " to " << outCfg.pixelFormat << ")";
+-		return -EINVAL;
+-	}
+-
+-	if (inCfg.size < outCfg.size) {
+-		LOG(YUV, Error) << "Up-scaling is not supported"
+-				<< " (from " << inCfg.size
+-				<< " to " << outCfg.size << ")";
++	if (outCfg.pixelFormat != formats::NV12) {
++		LOG(YUV, Error) << "Unsupported output format " << outCfg.pixelFormat
++				<< " (only NV12 is supported)";
+ 		return -EINVAL;
+ 	}
+ 
+-	if (inCfg.pixelFormat != formats::NV12) {
+-		LOG(YUV, Error) << "Unsupported format " << inCfg.pixelFormat
+-				<< " (only NV12 is supported)";
++	if (inCfg.pixelFormat != formats::NV12 &&
++	    inCfg.pixelFormat != formats::XRGB8888 &&
++	    inCfg.pixelFormat != formats::ARGB8888) {
++		LOG(YUV, Error) << "Unsupported input format " << inCfg.pixelFormat;
+ 		return -EINVAL;
+ 	}
+ 
+@@ -66,15 +92,64 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ 		return;
+ 	}
+ 
++	if (sourceFormat_ == formats::XRGB8888 || sourceFormat_ == formats::ARGB8888) {
++		unsigned int dstYStride = destination->stride(0);
++		unsigned int dstUVStride = destination->stride(1);
++		const uint8_t *src = sourceMapped.planes()[0].data();
++		unsigned int srcStride = sourceStride_[0];
++		std::vector<uint8_t> scaled;
++
++		if (sourceSize_ != destinationSize_) {
++			unsigned int scaledStride = destinationSize_.width * 4;
++			scaled.resize(scaledStride * destinationSize_.height);
++			int sret = libyuv::ARGBScale(src, srcStride,
++						     sourceSize_.width, sourceSize_.height,
++						     scaled.data(), scaledStride,
++						     destinationSize_.width, destinationSize_.height,
++						     libyuv::kFilterBilinear);
++			if (sret) {
++				LOG(YUV, Error) << "Failed ARGB scaling: " << sret;
++				processComplete.emit(streamBuffer, PostProcessor::Status::Error);
++				return;
++			}
++			src = scaled.data();
++			srcStride = scaledStride;
++		}
++
++		const bool dstNv21 = streamBuffer->camera3Buffer &&
++				     isQcomNv21Buffer(*streamBuffer->camera3Buffer);
++		int ret = dstNv21
++				  ? libyuv::ARGBToNV21(src, srcStride,
++						       destination->plane(0).data(), dstYStride,
++						       destination->plane(1).data(), dstUVStride,
++						       destinationSize_.width, destinationSize_.height)
++				  : libyuv::ARGBToNV12(src, srcStride,
++						       destination->plane(0).data(), dstYStride,
++						       destination->plane(1).data(), dstUVStride,
++						       destinationSize_.width, destinationSize_.height);
++		if (ret) {
++			LOG(YUV, Error) << "Failed "
++					<< (dstNv21 ? "ARGBToNV21" : "ARGBToNV12")
++					<< ": " << ret;
++			processComplete.emit(streamBuffer, PostProcessor::Status::Error);
++			return;
++		}
++
++		processComplete.emit(streamBuffer, PostProcessor::Status::Success);
++		return;
++	}
++
++	unsigned int dstYStride = destination->stride(0) ? destination->stride(0) : destinationStride_[0];
++	unsigned int dstUVStride = destination->stride(1) ? destination->stride(1) : destinationStride_[1];
+ 	int ret = libyuv::NV12Scale(sourceMapped.planes()[0].data(),
+ 				    sourceStride_[0],
+ 				    sourceMapped.planes()[1].data(),
+ 				    sourceStride_[1],
+ 				    sourceSize_.width, sourceSize_.height,
+ 				    destination->plane(0).data(),
+-				    destinationStride_[0],
++				    dstYStride,
+ 				    destination->plane(1).data(),
+-				    destinationStride_[1],
++				    dstUVStride,
+ 				    destinationSize_.width,
+ 				    destinationSize_.height,
+ 				    libyuv::FilterMode::kFilterBilinear);
+@@ -90,7 +165,8 @@ void PostProcessorYuv::process(Camera3RequestDescriptor::StreamBuffer *streamBuf
+ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ 				      const CameraBuffer &destination) const
+ {
+-	if (source.planes().size() != 2) {
++	unsigned int expectedSrcPlanes = (sourceFormat_ == formats::NV12) ? 2 : 1;
++	if (source.planes().size() != expectedSrcPlanes) {
+ 		LOG(YUV, Error) << "Invalid number of source planes: "
+ 				<< source.planes().size();
+ 		return false;
+@@ -101,17 +177,13 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ 		return false;
+ 	}
+ 
+-	if (source.planes()[0].length < sourceLength_[0] ||
+-	    source.planes()[1].length < sourceLength_[1]) {
+-		LOG(YUV, Error)
+-			<< "The source planes lengths are too small, actual size: {"
+-			<< source.planes()[0].length << ", "
+-			<< source.planes()[1].length
+-			<< "}, expected size: {"
+-			<< sourceLength_[0] << ", "
+-			<< sourceLength_[1] << "}";
+-		return false;
++	for (unsigned int i = 0; i < expectedSrcPlanes; i++) {
++		if (source.planes()[i].length < sourceLength_[i]) {
++			LOG(YUV, Error) << "Source plane " << i << " too small";
++			return false;
++		}
+ 	}
++
+ 	if (destination.plane(0).size() < destinationLength_[0] ||
+ 	    destination.plane(1).size() < destinationLength_[1]) {
+ 		LOG(YUV, Error)
+@@ -119,8 +191,8 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ 			<< destination.plane(0).size() << ", "
+ 			<< destination.plane(1).size()
+ 			<< "}, expected size: {"
+-			<< sourceLength_[0] << ", "
+-			<< sourceLength_[1] << "}";
++			<< destinationLength_[0] << ", "
++			<< destinationLength_[1] << "}";
+ 		return false;
+ 	}
+ 
+@@ -130,16 +202,20 @@ bool PostProcessorYuv::isValidBuffers(const FrameBuffer &source,
+ void PostProcessorYuv::calculateLengths(const StreamConfiguration &inCfg,
+ 					const StreamConfiguration &outCfg)
+ {
++	sourceFormat_ = inCfg.pixelFormat;
+ 	sourceSize_ = inCfg.size;
+ 	destinationSize_ = outCfg.size;
+ 
++	const PixelFormatInfo &srcInfo = PixelFormatInfo::info(inCfg.pixelFormat);
++	for (unsigned int i = 0; i < srcInfo.numPlanes(); i++) {
++		sourceStride_[i] = inCfg.stride;
++		sourceLength_[i] = srcInfo.planeSize(sourceSize_.height, i,
++						     sourceStride_[i]);
++	}
++
+ 	const PixelFormatInfo &nv12Info = PixelFormatInfo::info(formats::NV12);
+ 	for (unsigned int i = 0; i < 2; i++) {
+-		sourceStride_[i] = inCfg.stride;
+ 		destinationStride_[i] = nv12Info.stride(destinationSize_.width, i, 1);
+-
+-		sourceLength_[i] = nv12Info.planeSize(sourceSize_.height, i,
+-						      sourceStride_[i]);
+ 		destinationLength_[i] = nv12Info.planeSize(destinationSize_.height, i,
+ 							   destinationStride_[i]);
+ 	}

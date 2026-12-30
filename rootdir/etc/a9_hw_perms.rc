@@ -16,14 +16,22 @@ on post-fs-data
     chmod 0664 /sys/class/backlight/panel0-backlight/brightness
 
 on early-boot
+    chmod 0666 /dev/ion
     chmod 0666 /dev/dma_heap/system
     chown system graphics /dev/dma_heap/system
     chown system system /sys/class/backlight/panel0-backlight/brightness
     chown system system /sys/class/backlight/panel0-backlight/max_brightness
     chown system system /sys/class/backlight/panel0-backlight/bl_power
     chmod 0664 /sys/class/backlight/panel0-backlight/brightness
+    chown system system /sys/class/devfreq/1da4000.ufshc/min_freq
+    chmod 0664 /sys/class/devfreq/1da4000.ufshc/min_freq
+    chown system system /sys/class/devfreq/5000000.gpu/min_freq
+    chmod 0664 /sys/class/devfreq/5000000.gpu/min_freq
+    chown system system /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
+    chmod 0664 /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
 
 on boot
+    chmod 0666 /dev/ion
     chmod 0666 /dev/dma_heap/system
     chown system graphics /dev/dma_heap/system
     chown system system /sys/class/leds/vibrator/activate
@@ -39,6 +47,12 @@ on boot
     chmod 0664 /sys/class/backlight/panel0-backlight/brightness
     chown bluetooth bluetooth /sys/class/rfkill/rfkill0/state
     chmod 0660 /sys/class/rfkill/rfkill0/state
+    chown system system /sys/class/devfreq/1da4000.ufshc/min_freq
+    chmod 0664 /sys/class/devfreq/1da4000.ufshc/min_freq
+    chown system system /sys/class/devfreq/5000000.gpu/min_freq
+    chmod 0664 /sys/class/devfreq/5000000.gpu/min_freq
+    chown system system /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
+    chmod 0664 /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
     insmod /vendor/lib/modules/venus-core.ko
     insmod /vendor/lib/modules/venus-dec.ko
     insmod /vendor/lib/modules/venus-enc.ko
@@ -46,11 +60,16 @@ on boot
 
 on property:sys.boot_completed=1
     write /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
-    write /dev/cpuctl/top-app/cpu.uclamp.min 60
+    write /dev/cpuctl/top-app/cpu.uclamp.min 45
+    write /dev/cpuctl/top-app/cpu.uclamp.max max
     write /dev/cpuctl/foreground/cpu.uclamp.latency_sensitive 1
     write /dev/cpuctl/foreground/cpu.uclamp.min 15
     write /dev/cpuctl/rt/cpu.uclamp.latency_sensitive 1
     write /dev/cpuctl/rt/cpu.uclamp.min 25
+    write /proc/sys/kernel/sched_pelt_multiplier 2
+
+on property:vendor.post_boot.parsed=1
+    start vendor.a9_post_fs_init
 
 service vendor.a9_post_fs_init /vendor/bin/a9_post_fs_init.sh
     class main

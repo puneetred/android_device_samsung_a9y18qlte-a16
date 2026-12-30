@@ -54,6 +54,100 @@ struct cros_gralloc0_buffer_info {
     uint32_t stride[4];
 };
 
+static constexpr int32_t kQcomGrallocMagic = 0x676d736d; // 'msmg'
+static constexpr int32_t kQcomPrivFlagUbwcAligned = 0x08000000;
+
+static bool QcomHalFormatToDrm(int32_t hal_format, uint32_t *out_fourcc, uint32_t *out_bpp) {
+    switch (hal_format) {
+        case HAL_PIXEL_FORMAT_RGBA_8888:
+            *out_fourcc = DRM_FORMAT_ABGR8888;
+            *out_bpp = 4;
+            return true;
+        case HAL_PIXEL_FORMAT_RGBX_8888:
+            *out_fourcc = DRM_FORMAT_XBGR8888;
+            *out_bpp = 4;
+            return true;
+        case HAL_PIXEL_FORMAT_RGB_888:
+            *out_fourcc = DRM_FORMAT_BGR888;
+            *out_bpp = 3;
+            return true;
+        case HAL_PIXEL_FORMAT_RGB_565:
+            *out_fourcc = DRM_FORMAT_RGB565;
+            *out_bpp = 2;
+            return true;
+        case HAL_PIXEL_FORMAT_BGRA_8888:
+            *out_fourcc = DRM_FORMAT_ARGB8888;
+            *out_bpp = 4;
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool IsQcomPrivateHandle(buffer_handle_t handle, int32_t *out_magic = nullptr) {
+    if (!handle) return false;
+    if (handle->version != static_cast<int>(sizeof(native_handle_t)) ||
+        handle->numFds != 2 || handle->numInts < 22) {
+        return false;
+    }
+    const uint8_t *base = reinterpret_cast<const uint8_t *>(handle);
+    int32_t magic = 0;
+    memcpy(&magic, base + 0x14, sizeof(magic));
+    if (out_magic) *out_magic = magic;
+    return magic == kQcomGrallocMagic;
+}
+
+static bool TryParseQcomPrivateHandle(buffer_handle_t handle, uint32_t default_w,
+                                      uint32_t default_h, uint64_t *out_store,
+                                      bool *out_has_store,
+                                      cros_gralloc0_buffer_info *out_info,
+                                      uint32_t *out_w, uint32_t *out_h) {
+    if (!IsQcomPrivateHandle(handle)) return false;
+
+    int fd = handle->data[0];
+    if (fd < 0) return false;
+
+    // Verified against /vendor/lib64/hw/gralloc.sdm660.so (QTI gralloc1 private_handle_t):
+    //   +0x0c fd, +0x10 fd_metadata, +0x14 magic ('msmg'), +0x18 flags,
+    //   +0x1c aligned_w, +0x20 aligned_h, +0x24 unaligned_w, +0x28 unaligned_h,
+    //   +0x2c format, +0x58 uint64 id (GetBackingStore).
+    const uint8_t *base = reinterpret_cast<const uint8_t *>(handle);
+    int32_t flags = 0, aligned_w = 0, aligned_h = 0, unaligned_w = 0, unaligned_h = 0, format = 0;
+    uint64_t id = 0;
+    memcpy(&flags, base + 0x18, sizeof(flags));
+    memcpy(&aligned_w, base + 0x1c, sizeof(aligned_w));
+    memcpy(&aligned_h, base + 0x20, sizeof(aligned_h));
+    memcpy(&unaligned_w, base + 0x24, sizeof(unaligned_w));
+    memcpy(&unaligned_h, base + 0x28, sizeof(unaligned_h));
+    memcpy(&format, base + 0x2c, sizeof(format));
+    memcpy(&id, base + 0x58, sizeof(id));
+
+    if (flags & kQcomPrivFlagUbwcAligned) return false;
+
+    uint32_t fourcc = 0, bpp = 0;
+    if (!QcomHalFormatToDrm(format, &fourcc, &bpp)) return false;
+    if (aligned_w <= 0) return false;
+
+    uint32_t w = (unaligned_w > 0) ? static_cast<uint32_t>(unaligned_w)
+                                   : static_cast<uint32_t>(aligned_w);
+    uint32_t h = (unaligned_h > 0) ? static_cast<uint32_t>(unaligned_h)
+                                   : (aligned_h > 0 ? static_cast<uint32_t>(aligned_h) : default_h);
+    if (w == 0) w = default_w;
+
+    *out_store = id;
+    *out_has_store = (id != 0);
+    memset(out_info, 0, sizeof(*out_info));
+    out_info->drm_fourcc = fourcc;
+    out_info->num_fds = 1;
+    out_info->fds[0] = fd;
+    out_info->modifier = 0;
+    out_info->offset[0] = 0;
+    out_info->stride[0] = static_cast<uint32_t>(aligned_w) * bpp;
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
 static constexpr hwc2_display_t kPrimaryDisplay = 0;
 static constexpr hwc2_config_t kDefaultConfig = 0;
 static constexpr size_t kMaxFbCacheSize = 32;
@@ -219,11 +313,12 @@ class MsmHwcDevice : public hwc2_device_t {
             return false;
         }
         gralloc_ = reinterpret_cast<const gralloc_module_t *>(mod);
-        if (!gralloc_->perform) {
-            ALOGE("gralloc module does not expose perform()");
-            return false;
-        }
-        ALOGI("Using gralloc module: %s", mod->name ? mod->name : "(null)");
+        gralloc_has_perform_ =
+            (mod->module_api_version < HARDWARE_MODULE_API_VERSION(1, 0)) &&
+            (gralloc_->perform != nullptr);
+        ALOGI("Using gralloc module: %s (api=0x%x, perform=%d)",
+              mod->name ? mod->name : "(null)", mod->module_api_version,
+              gralloc_has_perform_ ? 1 : 0);
 
         for (int i = 0; i < 16; ++i) {
             char path[32];
@@ -537,17 +632,25 @@ class MsmHwcDevice : public hwc2_device_t {
         if (!handle || !gralloc_) return false;
 
         uint64_t store = 0;
-        bool has_store = (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_BACKING_STORE,
-                                            handle, &store) == 0 && store != 0);
-
+        bool has_store = false;
         cros_gralloc0_buffer_info info{};
-        if (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_BUFFER_INFO, handle, &info) != 0) {
-            return false;
-        }
-        if (out_info) *out_info = info;
-
         uint32_t w = width_, h = height_;
-        gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_DIMENSIONS, handle, &w, &h);
+
+        if (TryParseQcomPrivateHandle(handle, width_, height_, &store, &has_store,
+                                      &info, &w, &h)) {
+            // Parsed QTI private_handle_t natively
+        } else if (IsQcomPrivateHandle(handle) || !gralloc_has_perform_) {
+            return false;
+        } else {
+            has_store = (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_BACKING_STORE,
+                                           handle, &store) == 0 && store != 0);
+            if (gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_BUFFER_INFO, handle, &info) != 0) {
+                return false;
+            }
+            gralloc_->perform(gralloc_, CROS_GRALLOC_DRM_GET_DIMENSIONS, handle, &w, &h);
+        }
+
+        if (out_info) *out_info = info;
         if (out_bw) *out_bw = w;
         if (out_bh) *out_bh = h;
 
@@ -820,9 +923,11 @@ class MsmHwcDevice : public hwc2_device_t {
             } else {
                 usleep(1000);
             }
+            if (out_fence >= 0) close(out_fence);
             out_fence = -1;
             ret = drmModeAtomicCommit(drm_fd_, req, DRM_MODE_ATOMIC_NONBLOCK, nullptr);
             if (ret == -EBUSY) {
+                if (out_fence >= 0) close(out_fence);
                 out_fence = -1;
                 ret = drmModeAtomicCommit(drm_fd_, req, 0, nullptr);
             }
@@ -1076,8 +1181,10 @@ class MsmHwcDevice : public hwc2_device_t {
         auto *s = Self(dev);
         std::lock_guard<std::mutex> lk(s->mtx_);
         s->client_target_ = target;
-        if (s->client_acquire_fence_ >= 0) close(s->client_acquire_fence_);
-        s->client_acquire_fence_ = DupFence(acquireFence);
+        if (s->client_acquire_fence_ >= 0 && s->client_acquire_fence_ != acquireFence) {
+            close(s->client_acquire_fence_);
+        }
+        s->client_acquire_fence_ = acquireFence;
         return HWC2_ERROR_NONE;
     }
 
@@ -1536,8 +1643,10 @@ class MsmHwcDevice : public hwc2_device_t {
                                     buffer_handle_t buf, int32_t fence) {
         return WithLayer(dev, dpy, id, [&](HwcLayerState *L) {
             L->buffer = buf;
-            if (L->acquire_fence >= 0) close(L->acquire_fence);
-            L->acquire_fence = DupFence(fence);
+            if (L->acquire_fence >= 0 && L->acquire_fence != fence) {
+                close(L->acquire_fence);
+            }
+            L->acquire_fence = fence;
             return HWC2_ERROR_NONE;
         });
     }
@@ -1630,6 +1739,7 @@ class MsmHwcDevice : public hwc2_device_t {
     }
 
     const gralloc_module_t *gralloc_ = nullptr;
+    bool gralloc_has_perform_ = false;
     int drm_fd_ = -1;
     uint32_t conn_id_ = 0;
     uint32_t crtc_id_ = 0;
