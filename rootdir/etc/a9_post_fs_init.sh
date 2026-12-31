@@ -53,13 +53,14 @@ if [ "$(getprop vendor.post_boot.parsed 2>/dev/null)" != "1" ]; then
         echo 633600 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null
     fi
 
-    if [ -w /sys/devices/system/cpu/cpufreq/policy1/scaling_min_freq ]; then
-        echo 300000 > /sys/devices/system/cpu/cpufreq/policy1/scaling_min_freq 2>/dev/null
+    if [ -w /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq ]; then
+        echo 300000 > /sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq 2>/dev/null
     fi
 fi
 
-echo 0,5,6 > /dev/cpuset/background/cpus 2>/dev/null
-echo 0,5-7 > /dev/cpuset/system-background/cpus 2>/dev/null
+# Contiguous topology: CPU0-3 = Silver (Kryo 260 efficiency), CPU4-7 = Gold (Kryo 260 perf)
+echo 0-1 > /dev/cpuset/background/cpus 2>/dev/null
+echo 0-3 > /dev/cpuset/system-background/cpus 2>/dev/null
 
 # Runtime scheduler, VM/ZRAM, UFS queue, and LITTLE-core IRQ balancing
 echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
@@ -88,7 +89,7 @@ if [ -d /sys/block/zram0/queue ]; then
     echo 0 > /sys/block/zram0/queue/iostats 2>/dev/null
 fi
 
-# Spread top device IRQs across LITTLE cores (0=01, 5=20, 6=40, 7=80)
+# Spread top device IRQs across LITTLE cores (CPU0=01, CPU1=02, CPU2=04, CPU3=08)
 set_irq_aff() {
     pat="$1"
     mask="$2"
@@ -96,24 +97,24 @@ set_irq_aff() {
         [ -n "$line_irq" ] && echo "$mask" > "/proc/irq/$line_irq/smp_affinity" 2>/dev/null
     done
 }
-set_irq_aff "ufshcd" "20"
-set_irq_aff "gpu-irq" "40"
-set_irq_aff "kgsl" "40"
-set_irq_aff "glink-smem" "80"
-set_irq_aff "glink-rpm" "20"
-set_irq_aff "smp2p-mpss" "40"
+set_irq_aff "ufshcd" "02"
+set_irq_aff "gpu-irq" "04"
+set_irq_aff "kgsl" "04"
+set_irq_aff "glink-smem" "08"
+set_irq_aff "glink-rpm" "02"
+set_irq_aff "smp2p-mpss" "04"
 set_irq_aff "i2c_qup" "01"
 set_irq_aff "WLAN_CE_0" "01"
-set_irq_aff "WLAN_CE_1" "20"
-set_irq_aff "WLAN_CE_2" "40"
-set_irq_aff "WLAN_CE_3" "80"
+set_irq_aff "WLAN_CE_1" "02"
+set_irq_aff "WLAN_CE_2" "04"
+set_irq_aff "WLAN_CE_3" "08"
 set_irq_aff "WLAN_CE_4" "01"
-set_irq_aff "WLAN_CE_5" "20"
-set_irq_aff "WLAN_CE_7" "40"
-set_irq_aff "WLAN_CE_8" "80"
+set_irq_aff "WLAN_CE_5" "02"
+set_irq_aff "WLAN_CE_7" "04"
+set_irq_aff "WLAN_CE_8" "08"
 set_irq_aff "WLAN_CE_9" "01"
-set_irq_aff "WLAN_CE_10" "20"
-set_irq_aff "WLAN_CE_11" "40"
+set_irq_aff "WLAN_CE_10" "02"
+set_irq_aff "WLAN_CE_11" "04"
 
 for rp in /sys/class/remoteproc/remoteproc*; do
     if [ -w "$rp/state" ]; then
@@ -127,4 +128,9 @@ done
 # Allow heavy 1440p Vulkan/compute frames (e.g. 3DMark Wild Life on Adreno 512) up to 10s before long-IB timeout
 if [ -w /sys/class/kgsl/kgsl-3d0/dispatch/drawobj_timeout ]; then
     echo 10000 > /sys/class/kgsl/kgsl-3d0/dispatch/drawobj_timeout 2>/dev/null
+fi
+
+# Bind built-in qcom-venus now that /vendor and /vendor/firmware_mnt are mounted
+if [ ! -e /sys/bus/platform/drivers/qcom-venus/cc00000.video-codec ] && [ -w /sys/bus/platform/drivers/qcom-venus/bind ]; then
+    echo cc00000.video-codec > /sys/bus/platform/drivers/qcom-venus/bind 2>/dev/null
 fi

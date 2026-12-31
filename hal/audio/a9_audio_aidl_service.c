@@ -62,7 +62,9 @@ extern void ABinderProcess_joinThreadPool(void);
 
 #define AUDIO_IO_FLAGS_TAG_INPUT  0
 #define AUDIO_IO_FLAGS_TAG_OUTPUT 1
-#define AUDIO_OUTPUT_FLAG_PRIMARY (1 << 1)
+#define AUDIO_OUTPUT_FLAG_PRIMARY     (1 << 1)
+#define AUDIO_OUTPUT_FLAG_FAST        (1 << 2)
+#define AUDIO_OUTPUT_FLAG_DEEP_BUFFER (1 << 3)
 
 #define AUDIO_PORT_EXT_DEVICE 1
 #define AUDIO_PORT_EXT_MIX    2
@@ -71,6 +73,7 @@ extern void ABinderProcess_joinThreadPool(void);
 #define PORT_PRIMARY_OUT_ID 2
 #define PORT_MIC_ID         3
 #define PORT_PRIMARY_IN_ID  4
+#define PORT_FAST_OUT_ID    5
 
 /* StreamDescriptor::Command tags (verified in a16_audio_core_ndk.so) */
 #define CMD_TAG_BURST             0 /* wait: int32 fmqByteCount (0 or halReservedExit) */
@@ -181,9 +184,16 @@ static binder_status_t write_channel_layout_elem(AParcel* p, const void* arrayDa
 }
 
 typedef struct {
-    int32_t ch_mask;
-    int32_t sample_rate;
+    const int32_t* ch_masks;
+    size_t num_ch_masks;
+    const int32_t* sample_rates;
+    size_t num_sample_rates;
 } SimpleProfileSpec;
+
+static const int32_t g_out_ch_masks[] = { AUDIO_CHANNEL_LAYOUT_STEREO };
+static const int32_t g_out_sample_rates[] = { 48000 };
+static const int32_t g_in_ch_masks[] = { AUDIO_CHANNEL_LAYOUT_MONO, AUDIO_CHANNEL_LAYOUT_STEREO };
+static const int32_t g_in_sample_rates[] = { 8000, 16000, 44100, 48000 };
 
 static binder_status_t write_audio_profile_elem(AParcel* p, const void* arrayData, size_t index) {
     const SimpleProfileSpec* sp = &((const SimpleProfileSpec*)arrayData)[index];
@@ -195,8 +205,8 @@ static binder_status_t write_audio_profile_elem(AParcel* p, const void* arrayDat
     if (st == STATUS_OK) st = write_cstr(p, "");
     if (st == STATUS_OK) st = AParcel_writeInt32(p, 1); /* format non-null */
     if (st == STATUS_OK) st = write_audio_format(p);
-    if (st == STATUS_OK) st = AParcel_writeParcelableArray(p, &sp->ch_mask, 1, write_channel_layout_elem);
-    if (st == STATUS_OK) st = AParcel_writeInt32Array(p, &sp->sample_rate, 1);
+    if (st == STATUS_OK) st = AParcel_writeParcelableArray(p, sp->ch_masks, sp->num_ch_masks, write_channel_layout_elem);
+    if (st == STATUS_OK) st = AParcel_writeInt32Array(p, sp->sample_rates, (int32_t)sp->num_sample_rates);
     if (st == STATUS_OK) st = AParcel_writeInt32(p, 0); /* AudioEncapsulationType::NONE */
     if (st == STATUS_OK) st = end_parcelable(p, &s);
     return st;
@@ -217,7 +227,7 @@ static binder_status_t write_audio_device(AParcel* p, int32_t dev_type) {
     if (st == STATUS_OK) st = end_parcelable(p, &s_desc);
     if (st == STATUS_OK) st = AParcel_writeInt32(p, 1); /* address union non-null */
     if (st == STATUS_OK) st = AParcel_writeInt32(p, 0); /* address.id tag */
-    if (st == STATUS_OK) st = write_cstr(p, "");         /* address.id string */
+    if (st == STATUS_OK) st = write_cstr(p, dev_type == AUDIO_DEVICE_TYPE_IN_MICROPHONE ? "bottom" : ""); /* address.id string */
     if (st == STATUS_OK) st = end_parcelable(p, &s_dev);
     return st;
 }
@@ -269,20 +279,34 @@ typedef struct {
     int32_t mix_handle;
 } PortDef;
 
-static const PortDef g_ports[4] = {
+static const PortDef g_ports[] = {
     { PORT_SPEAKER_ID, "Speaker", 48000, AUDIO_CHANNEL_LAYOUT_STEREO,
       true, 0, true, AUDIO_DEVICE_TYPE_OUT_SPEAKER, 0 },
     { PORT_PRIMARY_OUT_ID, "primary-out", 48000, AUDIO_CHANNEL_LAYOUT_STEREO,
-      true, AUDIO_OUTPUT_FLAG_PRIMARY, false, 0, PORT_PRIMARY_OUT_ID },
+      true, AUDIO_OUTPUT_FLAG_PRIMARY | AUDIO_OUTPUT_FLAG_DEEP_BUFFER, false, 0, PORT_PRIMARY_OUT_ID },
+    { PORT_FAST_OUT_ID, "fast", 48000, AUDIO_CHANNEL_LAYOUT_STEREO,
+      true, AUDIO_OUTPUT_FLAG_FAST, false, 0, PORT_FAST_OUT_ID },
     { PORT_MIC_ID, "Built-In Mic", 48000, AUDIO_CHANNEL_LAYOUT_MONO,
       false, 0, true, AUDIO_DEVICE_TYPE_IN_MICROPHONE, 0 },
     { PORT_PRIMARY_IN_ID, "primary-in", 48000, AUDIO_CHANNEL_LAYOUT_MONO,
       false, 0, false, 0, PORT_PRIMARY_IN_ID },
 };
+#define NUM_PORTS (sizeof(g_ports) / sizeof(g_ports[0]))
 
 static binder_status_t write_audio_port(AParcel* p, const PortDef* pd) {
     ParcelScope s;
-    SimpleProfileSpec prof = { pd->channel_mask, pd->sample_rate };
+    SimpleProfileSpec prof;
+    if (pd->is_output) {
+        prof.ch_masks = g_out_ch_masks;
+        prof.num_ch_masks = sizeof(g_out_ch_masks) / sizeof(g_out_ch_masks[0]);
+        prof.sample_rates = g_out_sample_rates;
+        prof.num_sample_rates = sizeof(g_out_sample_rates) / sizeof(g_out_sample_rates[0]);
+    } else {
+        prof.ch_masks = g_in_ch_masks;
+        prof.num_ch_masks = sizeof(g_in_ch_masks) / sizeof(g_in_ch_masks[0]);
+        prof.sample_rates = g_in_sample_rates;
+        prof.num_sample_rates = sizeof(g_in_sample_rates) / sizeof(g_in_sample_rates[0]);
+    }
     binder_status_t st = begin_parcelable(p, &s);
     if (st == STATUS_OK) st = AParcel_writeInt32(p, pd->id);
     if (st == STATUS_OK) st = write_cstr(p, pd->name);
@@ -320,10 +344,12 @@ typedef struct {
     int32_t sink_id;
 } RouteDef;
 
-static const RouteDef g_routes[2] = {
+static const RouteDef g_routes[] = {
     { PORT_PRIMARY_OUT_ID, PORT_SPEAKER_ID },
+    { PORT_FAST_OUT_ID, PORT_SPEAKER_ID },
     { PORT_MIC_ID, PORT_PRIMARY_IN_ID },
 };
+#define NUM_ROUTES (sizeof(g_routes) / sizeof(g_routes[0]))
 
 static binder_status_t write_route_elem(AParcel* p, const void* arrayData, size_t index) {
     const RouteDef* rd = &((const RouteDef*)arrayData)[index];
@@ -411,7 +437,7 @@ static binder_status_t read_port_cfg(const AParcel* p, AudioPortCfgState* out) {
     if (st == STATUS_OK && AParcel_getDataPosition(p) - start < psize) st = AParcel_readInt32(p, &out->port_id);
 
     const PortDef* pd = NULL;
-    for (size_t i = 0; i < 4; i++) {
+    for (size_t i = 0; i < NUM_PORTS; i++) {
         if (g_ports[i].id == out->port_id) { pd = &g_ports[i]; break; }
     }
     if (pd) {
@@ -965,7 +991,7 @@ static AudioStreamCtx* spawn_stream(bool is_output, int64_t buf_frames, AIBinder
     if (!ctx) return NULL;
     atomic_init(&ctx->refcnt, 2);
     ctx->is_output = is_output;
-    if (buf_frames <= 0) buf_frames = 1024;
+    if (buf_frames < 960) buf_frames = 960; /* 20 ms @ 48 kHz, multiple of 16 */
     size_t data_bytes = (size_t)buf_frames * (is_output ? 4U : 2U);
     if (data_bytes < 4096) data_bytes = 4096;
 
@@ -1068,7 +1094,7 @@ static binder_status_t module_onTransact(
             int32_t pid = 0;
             AParcel_readInt32(in, &pid);
             const PortDef* pd = NULL;
-            for (size_t i = 0; i < 4; i++) {
+            for (size_t i = 0; i < NUM_PORTS; i++) {
                 if (g_ports[i].id == pid) { pd = &g_ports[i]; break; }
             }
             if (!pd) return reply_unsupported(out);
@@ -1086,19 +1112,21 @@ static binder_status_t module_onTransact(
             return bc;
 
         case 11: /* getAudioPorts */
+            ALOGI("getAudioPorts (%zu ports)", NUM_PORTS);
             reply_ok_empty(out);
-            return AParcel_writeParcelableArray(out, g_ports, 4, write_audio_port_elem);
+            return AParcel_writeParcelableArray(out, g_ports, NUM_PORTS, write_audio_port_elem);
 
         case 12: /* getAudioRoutes */
+            ALOGI("getAudioRoutes (%zu routes)", NUM_ROUTES);
             reply_ok_empty(out);
-            return AParcel_writeParcelableArray(out, g_routes, 2, write_route_elem);
+            return AParcel_writeParcelableArray(out, g_routes, NUM_ROUTES, write_route_elem);
 
         case 13: { /* getAudioRoutesForAudioPort(portId) */
             int32_t pid = 0;
             AParcel_readInt32(in, &pid);
-            RouteDef matched[2];
+            RouteDef matched[NUM_ROUTES];
             int32_t n = 0;
-            for (size_t i = 0; i < 2; i++) {
+            for (size_t i = 0; i < NUM_ROUTES; i++) {
                 if (g_routes[i].src_id == pid || g_routes[i].sink_id == pid) matched[n++] = g_routes[i];
             }
             reply_ok_empty(out);
@@ -1109,6 +1137,10 @@ static binder_status_t module_onTransact(
         case 15: { /* openOutputStream */
             bool is_out = (code == 15);
             int64_t buf_frames = parse_stream_args_buf_frames(in, is_out);
+            int64_t raw_frames = buf_frames;
+            if (buf_frames < 960) buf_frames = 960; /* 20 ms @ 48 kHz, multiple of 16 */
+            ALOGI("openStream request is_out=%d raw_frames=%lld clamped_frames=%lld",
+                  is_out ? 1 : 0, (long long)raw_frames, (long long)buf_frames);
             AIBinder* stream_binder = NULL;
             AudioStreamCtx* ctx = spawn_stream(is_out, buf_frames, &stream_binder);
             if (!ctx || !stream_binder) return reply_unsupported(out);
@@ -1171,6 +1203,8 @@ static binder_status_t module_onTransact(
             }
             if (!found && g_num_cfgs < MAX_CFGS) g_cfgs[g_num_cfgs++] = req;
             pthread_mutex_unlock(&g_state_lock);
+            ALOGI("setAudioPortConfig id=%d port=%d out=%d dev=%d flags=0x%x",
+                  req.id, req.port_id, req.is_output ? 1 : 0, req.is_device ? 1 : 0, req.flags_mask);
             reply_ok_empty(out);
             binder_status_t st = AParcel_writeBool(out, true);
             if (st == STATUS_OK) st = AParcel_writeInt32(out, 1);

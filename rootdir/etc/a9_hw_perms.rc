@@ -53,9 +53,6 @@ on boot
     chmod 0664 /sys/class/devfreq/5000000.gpu/min_freq
     chown system system /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
     chmod 0664 /sys/class/kgsl/kgsl-3d0/devfreq/min_freq
-    insmod /vendor/lib/modules/venus-core.ko
-    insmod /vendor/lib/modules/venus-dec.ko
-    insmod /vendor/lib/modules/venus-enc.ko
     start vendor.a9_post_fs_init
 
 on property:sys.boot_completed=1

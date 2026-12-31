@@ -202,3 +202,7 @@ debug.sf.auto_latch_unsignaled=0
 ro.bionic.cpu_variant=cortex-a73
 dalvik.vm.isa.arm64.variant=cortex-a73
 dalvik.vm.isa.arm64.features=default
+
+# No legacy OMX HAL on Linux 6.12; use in-process GraphicBufferSource for C2 input surface
+# (prevents nullptr SIGSEGV in AOSP CCodec::createInputSurface for scrcpy / screenrecord)
+debug.stagefright.c2inputsurface=-1
