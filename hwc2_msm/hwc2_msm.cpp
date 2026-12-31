@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -656,7 +658,7 @@ class MsmHwcDevice : public hwc2_device_t {
 
         if (has_store) {
             for (auto it = fb_lru_.begin(); it != fb_lru_.end(); ++it) {
-                if (it->backing_store == store) {
+                if (it->backing_store == store && it->fourcc == info.drm_fourcc) {
                     *out_fb = *it;
                     fb_lru_.splice(fb_lru_.begin(), fb_lru_, it);
                     return true;
@@ -726,7 +728,8 @@ class MsmHwcDevice : public hwc2_device_t {
         out->layer = L;
         if (!color_transform_identity_) return false;
         if (!L->buffer) return false;
-        if (L->comp_type == HWC2_COMPOSITION_SOLID_COLOR ||
+        if (L->comp_type == HWC2_COMPOSITION_CLIENT ||
+            L->comp_type == HWC2_COMPOSITION_SOLID_COLOR ||
             L->comp_type == HWC2_COMPOSITION_SIDEBAND ||
             L->comp_type == HWC2_COMPOSITION_CURSOR) {
             return false;
@@ -1023,16 +1026,17 @@ class MsmHwcDevice : public hwc2_device_t {
     static void FnDump(hwc2_device_t *dev, uint32_t *outSize, char *outBuffer) {
         auto *s = Self(dev);
         std::lock_guard<std::mutex> lk(s->mtx_);
-        char buf[320];
-        int len = snprintf(buf, sizeof(buf),
-                           "MSM Multi-Plane Atomic DRM HWC2: %ux%u crtc=%u conn=%u planes=%zu active_plan=%zu client=%d\n",
-                           s->width_, s->height_, s->crtc_id_, s->conn_id_,
-                           s->planes_.size(), s->plan_.size(), s->plan_has_client_ ? 1 : 0);
         if (!outBuffer) {
-            *outSize = static_cast<uint32_t>(len);
+            char buf[256];
+            snprintf(buf, sizeof(buf),
+                     "MSM Multi-Plane Atomic DRM HWC2: %ux%u crtc=%u conn=%u planes=%zu active_plan=%zu client=%d\n",
+                     s->width_, s->height_, s->crtc_id_, s->conn_id_,
+                     s->planes_.size(), s->plan_.size(), s->plan_has_client_ ? 1 : 0);
+            s->last_dump_ = buf;
+            *outSize = static_cast<uint32_t>(s->last_dump_.size());
         } else {
-            uint32_t cp = std::min(*outSize, static_cast<uint32_t>(len));
-            memcpy(outBuffer, buf, cp);
+            uint32_t cp = std::min(*outSize, static_cast<uint32_t>(s->last_dump_.size()));
+            memcpy(outBuffer, s->last_dump_.data(), cp);
             *outSize = cp;
         }
     }
@@ -1768,6 +1772,7 @@ class MsmHwcDevice : public hwc2_device_t {
     bool plan_has_client_ = false;
     bool last_logged_client_ = false;
     size_t last_logged_planes_ = 0;
+    std::string last_dump_;
     std::vector<hwc2_layer_t> prev_device_layers_;
     std::unordered_set<uint32_t> active_fb_ids_;
     std::unordered_set<uint32_t> prev_fb_ids_;
