@@ -621,6 +621,7 @@ static void* stream_worker_loop(void* arg) {
     AudioStreamCtx* ctx = (AudioStreamCtx*)arg;
     int32_t state = STREAM_STATE_STANDBY;
     int64_t total_frames = 0;
+    int64_t next_deadline_ns = 0;
 
     while (!atomic_load_explicit(&ctx->stop, memory_order_acquire)) {
         uint64_t r = __atomic_load_n(ctx->cmd_mq.read_ptr, __ATOMIC_ACQUIRE);
@@ -643,6 +644,7 @@ static void* stream_worker_loop(void* arg) {
         mq_wake(ctx->cmd_mq.ev_flag, FMQ_NOT_FULL);
 
         int32_t fmq_bytes = 0;
+        int32_t frame_bytes = ctx->is_output ? 4 : 2;
         switch (cmd.tag) {
             case CMD_TAG_BURST:
                 if (cmd.val > 0) {
@@ -675,22 +677,48 @@ static void* stream_worker_loop(void* arg) {
                         }
                         fmq_bytes = (int32_t)put;
                     }
-                    total_frames += fmq_bytes / (ctx->is_output ? 4 : 2);
+                    int64_t burst_frames = fmq_bytes / frame_bytes;
+                    total_frames += burst_frames;
                     state = STREAM_STATE_ACTIVE;
+
+                    /* Pace burst consumption at real-time 48 kHz so AudioFlinger never busy-spins */
+                    int64_t period_ns = (burst_frames > 0)
+                        ? (burst_frames * 1000000000LL) / 48000LL
+                        : 20000000LL; /* 20 ms default if burst was empty */
+                    if (period_ns < 5000000LL) period_ns = 5000000LL;
+                    int64_t now_ns = monotonic_ns();
+                    if (next_deadline_ns == 0 || now_ns - next_deadline_ns > 100000000LL) {
+                        next_deadline_ns = now_ns + period_ns;
+                    } else {
+                        next_deadline_ns += period_ns;
+                    }
+                    if (!atomic_load_explicit(&ctx->stop, memory_order_acquire) && next_deadline_ns > now_ns) {
+                        struct timespec req = {
+                            .tv_sec = (time_t)(next_deadline_ns / 1000000000LL),
+                            .tv_nsec = (long)(next_deadline_ns % 1000000000LL),
+                        };
+                        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, NULL) == EINTR &&
+                               !atomic_load_explicit(&ctx->stop, memory_order_acquire)) {
+                        }
+                    }
                 }
                 break;
             case CMD_TAG_START:
             case CMD_TAG_RESUME:
+                next_deadline_ns = 0;
                 state = STREAM_STATE_IDLE;
                 break;
             case CMD_TAG_DRAIN:
             case CMD_TAG_FLUSH:
+                next_deadline_ns = 0;
                 state = STREAM_STATE_IDLE;
                 break;
             case CMD_TAG_STANDBY:
+                next_deadline_ns = 0;
                 state = STREAM_STATE_STANDBY;
                 break;
             case CMD_TAG_PAUSE:
+                next_deadline_ns = 0;
                 state = STREAM_STATE_PAUSED;
                 break;
             case CMD_TAG_GET_STATUS:
