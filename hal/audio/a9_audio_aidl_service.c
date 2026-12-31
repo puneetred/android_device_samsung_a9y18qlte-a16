@@ -75,11 +75,11 @@ extern void ABinderProcess_joinThreadPool(void);
 #define PORT_PRIMARY_IN_ID  4
 #define PORT_FAST_OUT_ID    5
 
-/* StreamDescriptor::Command tags (verified in a16_audio_core_ndk.so) */
-#define CMD_TAG_BURST             0 /* wait: int32 fmqByteCount (0 or halReservedExit) */
+/* StreamDescriptor::Command tags (verified in libaudiohal@aidl.so) */
+#define CMD_TAG_HAL_RESERVED_EXIT 0
 #define CMD_TAG_GET_STATUS        1
 #define CMD_TAG_START             2
-#define CMD_TAG_RESUME            3
+#define CMD_TAG_BURST             3 /* int32 fmqByteCount */
 #define CMD_TAG_DRAIN             4
 #define CMD_TAG_STANDBY           5
 #define CMD_TAG_PAUSE             6
@@ -704,9 +704,10 @@ static void* stream_worker_loop(void* arg) {
                 }
                 break;
             case CMD_TAG_START:
-            case CMD_TAG_RESUME:
                 next_deadline_ns = 0;
-                state = STREAM_STATE_IDLE;
+                state = (state == STREAM_STATE_PAUSED) ? STREAM_STATE_ACTIVE : STREAM_STATE_IDLE;
+                break;
+            case CMD_TAG_HAL_RESERVED_EXIT:
                 break;
             case CMD_TAG_DRAIN:
             case CMD_TAG_FLUSH:
