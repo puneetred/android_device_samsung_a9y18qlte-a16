@@ -32,7 +32,7 @@ if [ -d /sys/class/devfreq/1da4000.ufshc ]; then
 fi
 
 if [ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ]; then
-    echo 100 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null
+    echo 4000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null
 fi
 
 for pol in /sys/devices/system/cpu/cpufreq/policy*; do
@@ -43,7 +43,7 @@ for pol in /sys/devices/system/cpu/cpufreq/policy*; do
             echo schedutil > "$pol/scaling_governor" 2>/dev/null
         fi
         if [ -w "$pol/schedutil/rate_limit_us" ]; then
-            echo 100 > "$pol/schedutil/rate_limit_us" 2>/dev/null
+            echo 4000 > "$pol/schedutil/rate_limit_us" 2>/dev/null
         fi
     fi
 done
@@ -64,7 +64,9 @@ echo 0-3 > /dev/cpuset/system-background/cpus 2>/dev/null
 
 # Runtime scheduler, VM/ZRAM, UFS queue, and LITTLE-core IRQ balancing
 echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
-echo 2 > /proc/sys/kernel/sched_pelt_multiplier 2>/dev/null
+echo 1 > /proc/sys/kernel/sched_pelt_multiplier 2>/dev/null
+echo 0 > /proc/sys/kernel/sched_energy_aware 2>/dev/null
+echo 0 > /proc/sys/kernel/sched_autogroup_enabled 2>/dev/null
 echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
 echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
 echo 50 > /proc/sys/vm/watermark_scale_factor 2>/dev/null
