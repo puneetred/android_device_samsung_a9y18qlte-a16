@@ -31,10 +31,6 @@ if [ -d /sys/class/devfreq/1da4000.ufshc ]; then
     chmod 0664 /sys/class/devfreq/1da4000.ufshc/min_freq 2>/dev/null
 fi
 
-if [ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ]; then
-    echo 20000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null
-fi
-
 for pol in /sys/devices/system/cpu/cpufreq/policy*; do
     if [ -d "$pol" ]; then
         chown system:system "$pol/scaling_governor" "$pol/scaling_max_freq" "$pol/scaling_min_freq" 2>/dev/null
@@ -47,6 +43,10 @@ for pol in /sys/devices/system/cpu/cpufreq/policy*; do
         fi
     fi
 done
+
+if [ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ]; then
+    echo 20000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null
+fi
 
 if [ "$(getprop vendor.post_boot.parsed 2>/dev/null)" != "1" ]; then
     if [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq ]; then
