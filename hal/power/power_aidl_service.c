@@ -32,8 +32,8 @@ static const int32_t kInterfaceVersionV1 = 1;
 
 static const char* kLittleMinPath = "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq";
 static const char* kLittleMaxPath = "/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq";
-static const char* kBigMinPath = "/sys/devices/system/cpu/cpufreq/policy1/scaling_min_freq";
-static const char* kBigMaxPath = "/sys/devices/system/cpu/cpufreq/policy1/scaling_max_freq";
+static const char* kBigMinPath = "/sys/devices/system/cpu/cpufreq/policy4/scaling_min_freq";
+static const char* kBigMaxPath = "/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq";
 static const char* kUfsMinPath = "/sys/class/devfreq/1da4000.ufshc/min_freq";
 static const char* kUfsAvailPath = "/sys/class/devfreq/1da4000.ufshc/available_frequencies";
 
@@ -50,10 +50,10 @@ static uint32_t g_big_idle = 300000;
 static uint32_t g_big_sustained = 1747200;
 static uint32_t g_big_max = 2208000;
 
-static uint32_t g_gpu_idle = 266000000;
-static uint32_t g_gpu_interactive = 266000000;
-static uint32_t g_gpu_sustained = 370000000;
-static uint32_t g_gpu_max = 588000000;
+static uint32_t g_gpu_idle = 250000000;
+static uint32_t g_gpu_interactive = 370000000;
+static uint32_t g_gpu_sustained = 465000000;
+static uint32_t g_gpu_max = 647000000;
 
 static uint32_t g_ufs_idle = 50000000;
 static uint32_t g_ufs_max = 200000000;
@@ -178,15 +178,18 @@ static void discover_caps_locked(void) {
             snprintf(g_gpu_min_path, sizeof(g_gpu_min_path), "%s", gpu_candidates[i][0]);
             uint32_t lo = g_gpu_idle, mid = g_gpu_sustained, hi = g_gpu_max;
             if (parse_freq_bounds(gpu_candidates[i][1], 100000000U, &lo, &mid, 370000000U, &hi)) {
+                uint32_t sus = hi;
+                parse_freq_bounds(gpu_candidates[i][1], 100000000U, NULL, &sus, 465000000U, NULL);
                 g_gpu_idle = lo;
-                g_gpu_interactive = (lo < 266000000U) ? 266000000U : lo;
-                g_gpu_sustained = mid;
+                g_gpu_interactive = mid;
+                g_gpu_sustained = (sus >= mid) ? sus : mid;
                 g_gpu_max = hi;
             }
             g_gpu_path_ready = true;
             __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
-                                "GPU devfreq=%s range=[%u..%u] little_max=%u big_max=%u",
-                                g_gpu_min_path, g_gpu_idle, g_gpu_max, g_little_max, g_big_max);
+                                "GPU devfreq=%s range=[%u..%u] interactive=%u sustained=%u little_max=%u big_max=%u",
+                                g_gpu_min_path, g_gpu_idle, g_gpu_max, g_gpu_interactive, g_gpu_sustained,
+                                g_little_max, g_big_max);
             return;
         }
     }
@@ -200,8 +203,10 @@ static void discover_caps_locked(void) {
                 snprintf(g_gpu_min_path, sizeof(g_gpu_min_path), "/sys/class/devfreq/%s/min_freq", ent->d_name);
                 snprintf(avail, sizeof(avail), "/sys/class/devfreq/%s/available_frequencies", ent->d_name);
                 if (access(g_gpu_min_path, F_OK) == 0) {
-                    parse_freq_bounds(avail, 100000000U, &g_gpu_idle, &g_gpu_sustained, 370000000U, &g_gpu_max);
-                    g_gpu_interactive = (g_gpu_idle < 266000000U) ? 266000000U : g_gpu_idle;
+                    parse_freq_bounds(avail, 100000000U, &g_gpu_idle, &g_gpu_interactive, 370000000U, &g_gpu_max);
+                    g_gpu_sustained = g_gpu_max;
+                    parse_freq_bounds(avail, 100000000U, NULL, &g_gpu_sustained, 465000000U, NULL);
+                    if (g_gpu_sustained < g_gpu_interactive) g_gpu_sustained = g_gpu_interactive;
                     g_gpu_path_ready = true;
                     break;
                 }
@@ -421,8 +426,8 @@ static binder_status_t onTransact(AIBinder* binder, transaction_code_t code,
             if (is_boost_supported(boost)) {
                 int64_t dur = durationMs;
                 if (dur <= 0) dur = 250;
-                if ((boost == BOOST_INTERACTION || boost == BOOST_DISPLAY_UPDATE_IMMINENT) && dur < 800) {
-                    dur = 800;
+                if ((boost == BOOST_INTERACTION || boost == BOOST_DISPLAY_UPDATE_IMMINENT) && dur < 1000) {
+                    dur = 1000;
                 }
                 if (dur > 1500) dur = 1500;
                 int64_t now = now_mono_ns();
